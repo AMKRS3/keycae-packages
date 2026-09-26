@@ -84,9 +84,35 @@ export interface InvoiceInput {
     tributos?: Tributo[];
     moneda?: string;
     moneda_cotizacion?: number;
+    /**
+     * Concepto de ARCA (RG 4291). Define la ventana que el organismo acepta para
+     * `fecha_emision` y si corresponde informar el período facturado:
+     *
+     *  - `productos`: CbteFch dentro de ±5 días corridos del pedido de
+     *    autorización, sin cruzar el mes de presentación. ARCA **no** admite
+     *    `fecha_servicio_desde` / `fecha_servicio_hasta` / `fecha_vto_pago`.
+     *  - `servicios` y `productos_y_servicios`: ±10 días corridos, y el período
+     *    facturado se informa.
+     *
+     * Default: `servicios`, que es lo que KeyCAE declaró en todo comprobante
+     * emitido antes de que este campo existiera.
+     */
+    concepto?: 'productos' | 'servicios' | 'productos_y_servicios' | 1 | 2 | 3;
+    /** Fecha del comprobante (CbteFch), `YYYY-MM-DD`. Default: hoy. */
+    fecha_emision?: string;
+    /**
+     * @deprecated Usá `fecha_emision`. Se acepta como alias.
+     *
+     * Este nombre se declaró en el SDK antes de que la API procesara la fecha del
+     * comprobante, así que hasta la versión 1.5.0 no tenía ningún efecto: el
+     * servidor lo descartaba en silencio.
+     */
     fecha_comprobante?: string;
+    /** Inicio del período facturado, `YYYY-MM-DD`. Sólo si el concepto incluye servicios. */
     fecha_servicio_desde?: string;
+    /** Fin del período facturado, `YYYY-MM-DD`. Se informa junto con `fecha_servicio_desde`. */
     fecha_servicio_hasta?: string;
+    /** Vencimiento de pago, `YYYY-MM-DD`. Sólo si el concepto incluye servicios. */
     fecha_vto_pago?: string;
     condicion_iva_receptor?: number;
     opcionales?: Opcional[];

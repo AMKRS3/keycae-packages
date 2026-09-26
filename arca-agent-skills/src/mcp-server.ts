@@ -113,10 +113,15 @@ server.tool(
     })).optional().describe("Tributos (IIBB, Impuesto Interno, etc.)"),
     moneda: z.string().optional().default("PES").describe("Moneda: PES, DOL, EUR, BRL, etc."),
     moneda_cotizacion: z.number().optional().describe("Cotización vs peso (requerida si moneda != PES)"),
-    fecha_comprobante: z.string().optional().describe("Fecha comprobante (YYYYMMDD)"),
-    fecha_servicio_desde: z.string().optional(),
-    fecha_servicio_hasta: z.string().optional(),
-    fecha_vto_pago: z.string().optional(),
+    concepto: z.union([
+      z.enum(["productos", "servicios", "productos_y_servicios"]),
+      z.literal(1), z.literal(2), z.literal(3)
+    ]).optional().describe("Concepto de ARCA (RG 4291). Define la ventana de fecha_emision y si va el período facturado: 'productos' admite ±5 días corridos sin cruzar el mes, y ARCA RECHAZA las tres fechas de servicio; 'servicios' y 'productos_y_servicios' admiten ±10 días y llevan período facturado. Default: 'servicios'."),
+    fecha_emision: z.string().optional().describe("Fecha del comprobante / CbteFch (YYYY-MM-DD). Default: hoy. Tiene que caer dentro de la ventana del concepto elegido. ARCA además rechaza una fecha anterior a la del último comprobante autorizado en ese punto de venta y tipo."),
+    fecha_comprobante: z.string().optional().describe("Alias OBSOLETO de fecha_emision, todavía aceptado. Usá fecha_emision."),
+    fecha_servicio_desde: z.string().optional().describe("Inicio del período facturado (YYYY-MM-DD). Sólo si el concepto incluye servicios; con 'productos' ARCA lo rechaza. Va junto con fecha_servicio_hasta."),
+    fecha_servicio_hasta: z.string().optional().describe("Fin del período facturado (YYYY-MM-DD). Va junto con fecha_servicio_desde."),
+    fecha_vto_pago: z.string().optional().describe("Vencimiento de pago (YYYY-MM-DD). Sólo si el concepto incluye servicios."),
     condicion_iva_receptor: z.number().optional().describe("Código condición IVA receptor (1=RI, 5=CF, 6=Mono, 3=Exento)"),
     opcionales: z.array(z.object({
       id: z.string(),

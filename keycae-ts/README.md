@@ -96,6 +96,61 @@ const invoice = await client.emitInvoice({
 // → Neto $1.000 | IVA 21% $210 | Total $1.210
 ```
 
+### Concepto y fecha del comprobante (RG 4291)
+
+Por defecto el comprobante sale con la fecha del día. ARCA permite elegir otra,
+dentro de una ventana que **depende del concepto**, así que los dos campos van juntos.
+
+| `concepto` | Ventana de `fecha_emision` | Período facturado |
+| :--- | :--- | :--- |
+| `productos` | ±5 días corridos, sin cruzar el mes de presentación | ARCA lo rechaza |
+| `servicios` | ±10 días corridos | Obligatorio |
+| `productos_y_servicios` | ±10 días corridos | Obligatorio |
+
+```typescript
+// Productos, con fecha elegida
+await client.emitInvoice({
+  cuit_emisor: '20999999999',
+  punto_de_venta: 1,
+  tipo_comprobante: 'A',
+  concepto: 'productos',
+  fecha_emision: '2026-09-22',
+  receptor: { tipo_doc: 'CUIT', nro_doc: '30999888776' },
+  conceptos: [{ descripcion: 'Cable UTP Cat6 x 100m', precio: 145000, cantidad: 2 }]
+}, 'idempotency_key_44');
+
+// Servicio, con su período facturado
+await client.emitInvoice({
+  cuit_emisor: '20999999999',
+  punto_de_venta: 1,
+  tipo_comprobante: 'A',
+  concepto: 'servicios',
+  fecha_emision: '2026-10-01',
+  fecha_servicio_desde: '2026-09-01',
+  fecha_servicio_hasta: '2026-09-30',
+  fecha_vto_pago: '2026-10-10',
+  receptor: { tipo_doc: 'CUIT', nro_doc: '30999888776' },
+  conceptos: [{ descripcion: 'Abono mantenimiento — septiembre 2026', precio: 350000 }]
+}, 'idempotency_key_45');
+```
+
+El default de `concepto` es `servicios`: es lo que KeyCAE declaró ante ARCA en todo
+comprobante emitido antes de que el campo existiera. Si facturás productos, declaralo.
+
+El período facturado **no** está limitado por la ventana de `fecha_emision`: podés
+facturar en septiembre un servicio prestado en enero. La ventana aplica sólo al CbteFch.
+
+Si el concepto o alguna fecha no cumplen la norma, la respuesta es `400
+INVALID_FISCAL_DATES` **antes** de pedir el CAE: no se consume cuota del plan ni se
+quema un número de comprobante. Hay una validación que corre del lado de ARCA y no
+podemos anticipar: rechaza una fecha anterior a la del último comprobante autorizado
+en ese punto de venta y tipo, porque exige orden cronológico.
+
+> ⚠️ `fecha_comprobante` sigue aceptándose como alias de `fecha_emision`, pero está
+> obsoleto. Hasta la versión 1.5.0 ese campo **no tenía ningún efecto**: se declaraba
+> en el SDK pero la API lo descartaba. Si lo tenías escrito en tu integración, ahora
+> sí se aplica — revisá que la fecha que manda siga teniendo sentido.
+
 ### Datos fiscales del emisor en el PDF
 
 Los datos del emisor que se imprimen en el PDF (razón social, domicilio, Ingresos Brutos, inicio de actividades) se pueden enviar **por comprobante**. Tienen prioridad sobre la configuración de la cuenta y **no requieren cuenta ni login** (funcionan también en sandbox):

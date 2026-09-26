@@ -105,10 +105,15 @@ server.tool(
     })).optional().describe("Tax items (IIBB, Impuesto Interno, etc.)"),
     moneda: z.string().optional().default("PES").describe("Currency: PES, DOL, EUR, BRL, UYU, GBP, etc."),
     moneda_cotizacion: z.number().optional().describe("Exchange rate vs peso (required if moneda != PES)"),
-    fecha_comprobante: z.string().optional().describe("Invoice date (YYYYMMDD, default today)"),
-    fecha_servicio_desde: z.string().optional().describe("Service start date (YYYYMMDD, for services)"),
-    fecha_servicio_hasta: z.string().optional().describe("Service end date (YYYYMMDD, for services)"),
-    fecha_vto_pago: z.string().optional().describe("Payment due date (YYYYMMDD, for services)"),
+    concepto: z.union([
+      z.enum(["productos", "servicios", "productos_y_servicios"]),
+      z.literal(1), z.literal(2), z.literal(3)
+    ]).optional().describe("ARCA concept (RG 4291). Sets the window ARCA accepts for fecha_emision and whether the billed period applies: 'productos' allows CbteFch within 5 calendar days either side of the authorization request and not past the current month, and ARCA REJECTS the three service dates; 'servicios' and 'productos_y_servicios' allow 10 days and take the billed period. Defaults to 'servicios'."),
+    fecha_emision: z.string().optional().describe("Invoice date / CbteFch (YYYY-MM-DD). Defaults to today in Argentina time. Must fall inside the window allowed for the chosen concepto. ARCA also rejects a date earlier than the last authorized invoice for the same point of sale and document type."),
+    fecha_comprobante: z.string().optional().describe("DEPRECATED alias of fecha_emision, still accepted. Prefer fecha_emision."),
+    fecha_servicio_desde: z.string().optional().describe("Start of the billed period (YYYY-MM-DD). Only when concepto includes services; ARCA rejects it for 'productos'. Must be sent together with fecha_servicio_hasta. Not limited by the fecha_emision window: you can invoice in September a service delivered in January."),
+    fecha_servicio_hasta: z.string().optional().describe("End of the billed period (YYYY-MM-DD). Sent together with fecha_servicio_desde."),
+    fecha_vto_pago: z.string().optional().describe("Payment due date (YYYY-MM-DD). Only when concepto includes services."),
     condicion_iva_receptor: z.number().optional().describe("Receiver IVA condition code (1=RI, 5=CF, 6=Monotributo, 3=Exento). Get full table from get_condiciones_iva tool."),
     opcionales: z.array(z.object({
       id: z.string().describe("Optional data ID (see ARCA table)"),

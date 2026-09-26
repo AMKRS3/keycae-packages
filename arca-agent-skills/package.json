@@ -1,6 +1,6 @@
 {
   "name": "arca-agent-skills",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Agentic AI prompt instructions and MCP server for ARCA compliance via KeyCAE.ar — 12 tools for coding agents",
   "type": "module",
   "main": "dist/mcp-server.js",

@@ -49,7 +49,7 @@ Puedes usar la clave de sandbox pública para probar de inmediato:
 
 | Tool | Descripción |
 |------|-------------|
-| `emit_invoice` | Emitir factura (24 tipos) y enviar opcionalmente el PDF por correo con Reply-To configurable |
+| `emit_invoice` | Emitir factura (24 tipos), elegir concepto y fecha del comprobante (RG 4291) y enviar opcionalmente el PDF por correo con Reply-To configurable |
 | `get_invoice` | Consultar factura por ID |
 | `list_invoices` | Listar facturas recientes |
 | `get_sales_report` | Reporte mensual de ventas para el contador |
