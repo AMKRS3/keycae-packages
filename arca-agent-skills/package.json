@@ -1,7 +1,7 @@
 {
   "name": "arca-agent-skills",
-  "version": "1.2.0",
-  "description": "Agentic AI prompt instructions and MCP server for ARCA compliance via KeyCAE.ar — 12 tools for coding agents",
+  "version": "2.0.0",
+  "description": "Agentic AI prompt instructions (SKILL.md) + MCP server with Spanish tool names for ARCA compliance via KeyCAE.ar",
   "type": "module",
   "main": "dist/mcp-server.js",
   "bin": {
@@ -28,7 +28,7 @@
   "license": "MIT",
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.12.1",
-    "zod": "^3.24.0"
+    "keycae-mcp": "^1.4.0"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

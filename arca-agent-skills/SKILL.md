@@ -127,7 +127,11 @@ Instead of the SDK, you can use the MCP server directly:
 npx keycae-mcp
 ```
 
-This exposes 12 tools to any MCP-compatible AI agent (Claude, Cursor, Windsurf).
+This exposes 15 tools to any MCP-compatible AI agent (Claude, Cursor, Windsurf).
+
+If you prefer the tool names in Spanish (`emitir_factura`, `validar_cuit`, …), run
+`npx arca-agent-skills` instead: same 15 tools, same schemas and descriptions, only
+the names differ.
 
 ## Licencia
 

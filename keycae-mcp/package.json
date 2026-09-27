@@ -1,6 +1,6 @@
 {
   "name": "keycae-mcp",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "mcpName": "io.github.AMKRS3/keycae",
   "description": "MCP Server for KeyCAE - Argentine electronic invoicing (factura electrónica) with ARCA/AFIP. 15 tools for AI agents.",
   "type": "module",
@@ -35,5 +35,15 @@
     "type": "git",
     "url": "git+https://github.com/AMKRS3/keycae-packages.git",
     "directory": "keycae-mcp"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./definiciones": {
+      "types": "./dist/definiciones.d.ts",
+      "import": "./dist/definiciones.js"
+    }
   }
 }

@@ -13,7 +13,7 @@ Diseñado para developers humanos y **agentes autónomos de IA** (Cursor, Windsu
 | **`keycae-ts`** | [`/keycae-ts`](./keycae-ts) | SDK oficial TypeScript/JavaScript tipado, incluye API de Partners y envío por correo | [![npm](https://img.shields.io/npm/v/keycae-ts)](https://www.npmjs.com/package/keycae-ts) |
 | **`keycae-mcp`** | [`/keycae-mcp`](./keycae-mcp) | MCP Server para AI agents (15 tools) | [![npm](https://img.shields.io/npm/v/keycae-mcp)](https://www.npmjs.com/package/keycae-mcp) |
 | **`keycae-cli`** | [`/keycae-cli`](./keycae-cli) | CLI interactiva de terminal (12 comandos) | [![npm](https://img.shields.io/npm/v/keycae-cli)](https://www.npmjs.com/package/keycae-cli) |
-| **`arca-agent-skills`** | [`/arca-agent-skills`](./arca-agent-skills) | MCP Server + System prompts para agentes IA (12 tools) | — |
+| **`arca-agent-skills`** | [`/arca-agent-skills`](./arca-agent-skills) | System prompt (`SKILL.md`) + las 15 tools de `keycae-mcp` con nombres en español | [![npm](https://img.shields.io/npm/v/arca-agent-skills)](https://www.npmjs.com/package/arca-agent-skills) |
 | **`vibe-invoice-inbox`** | [`/vibe-invoice-inbox`](./vibe-invoice-inbox) | Dashboard web de facturas (Next.js) | — |
 
 ---
