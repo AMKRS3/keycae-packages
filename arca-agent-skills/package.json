@@ -33,5 +33,10 @@
   "devDependencies": {
     "@types/node": "^22.0.0",
     "typescript": "^5.7.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/AMKRS3/keycae-packages.git",
+    "directory": "arca-agent-skills"
   }
 }
