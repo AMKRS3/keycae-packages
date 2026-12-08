@@ -28,7 +28,7 @@ if (!apiKey()) {
 }
 
 async function main() {
-  const server = crearServidor({ name: "keycae", version: "1.4.0" });
+  const server = crearServidor({ name: "keycae", version: "1.4.1" });
   const transport = new StdioServerTransport();
   await server.connect(transport);
   console.error("🚀 KeyCAE MCP Server running (stdio)");

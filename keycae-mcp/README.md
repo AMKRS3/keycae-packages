@@ -102,7 +102,7 @@ Add to `.cursor/mcp.json` in your project:
 | `request_delegation` | Solicitar delegación ARCA |
 | `lookup_taxpayer` | Buscar contribuyente por CUIT |
 | `check_emission_capability` | Verificar qué tipos de factura puede emitir un CUIT |
-| `get_condiciones_iva` | Tabla de 15 condiciones IVA del receptor (códigos oficiales ARCA) |
+| `get_condiciones_iva` | Tabla de condiciones de IVA del receptor (códigos oficiales ARCA) |
 | `get_billing_status` | Estado del plan y consumo |
 | `list_puntos_de_venta` | Listar puntos de venta habilitados |
 | `get_cotizacion` | Consultar cotización de una moneda extranjera contra el peso |

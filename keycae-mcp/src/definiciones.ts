@@ -109,7 +109,7 @@ server.tool(
       tipo_doc: z.enum(["CUIT", "CUIL", "DNI", "PASAPORTE", "SIN_IDENTIFICAR"]),
       nro_doc: z.string().describe("Document number"),
       razon_social: z.string().optional().describe("Business name"),
-      condicion_iva: z.string().optional().describe("IVA condition: Responsable Inscripto, Monotributo, Consumidor Final, Exento"),
+      condicion_iva: z.string().optional().describe("IVA condition, as a name (Responsable Inscripto, Monotributo, Consumidor Final, Exento) or as the ARCA code from get_condiciones_iva (e.g. '4' = Exento). ARCA checks it against the invoice letter."),
       direccion: z.string().optional().describe("Address of the recipient"),
       provincia: z.string().optional().describe("Province of the recipient")
     }).describe("Invoice recipient"),
@@ -142,7 +142,7 @@ server.tool(
     fecha_servicio_desde: z.string().optional().describe("Start of the billed period (YYYY-MM-DD). Only when concepto includes services; ARCA rejects it for 'productos'. Must be sent together with fecha_servicio_hasta. Not limited by the fecha_emision window: you can invoice in September a service delivered in January."),
     fecha_servicio_hasta: z.string().optional().describe("End of the billed period (YYYY-MM-DD). Sent together with fecha_servicio_desde."),
     fecha_vto_pago: z.string().optional().describe("Payment due date (YYYY-MM-DD). Only when concepto includes services."),
-    condicion_iva_receptor: z.number().optional().describe("Receiver IVA condition code (1=RI, 5=CF, 6=Monotributo, 3=Exento). Get full table from get_condiciones_iva tool."),
+    condicion_iva_receptor: z.number().optional().describe("Alternative to receptor.condicion_iva, as an ARCA code (1=RI, 4=Exento, 5=CF, 6=Monotributo). Get the full table from get_condiciones_iva. Prefer receptor.condicion_iva; if both are sent they must match."),
     opcionales: z.array(z.object({
       id: z.string().describe("Optional data ID (see ARCA table)"),
       valor: z.string()
@@ -448,7 +448,7 @@ server.tool(
 // 14. GET CONDICIONES IVA ──────────────────────────────────────────
 server.tool(
   "get_condiciones_iva",
-  "Get the full table of 15 IVA conditions for invoice receivers (ARCA official codes). Use the code in condicion_iva_receptor when emitting invoices.",
+  "Get the table of IVA conditions for invoice receivers (ARCA official codes, FEParamGetCondicionIvaReceptor). Use the code in receptor.condicion_iva when emitting invoices.",
   {},
   async () => {
     const result = await api("GET", "/v1/taxpayers/condiciones-iva");

@@ -59,7 +59,7 @@ Puedes usar la clave de sandbox pública para probar de inmediato:
 | `request_delegation` | Solicitar delegación ARCA |
 | `lookup_taxpayer` | Buscar contribuyente por CUIT |
 | `check_emission_capability` | Verificar tipos de factura compatibles |
-| `get_condiciones_iva` | Consultar las 15 condiciones IVA oficiales |
+| `get_condiciones_iva` | Consultar la tabla oficial de condiciones de IVA del receptor |
 | `get_billing_status` | Estado del plan y consumo |
 | `list_puntos_de_venta` | Listar puntos de venta habilitados |
 | `get_cotizacion` | Consultar cotización de moneda extranjera |
