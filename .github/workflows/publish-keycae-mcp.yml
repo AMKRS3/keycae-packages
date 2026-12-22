@@ -1,0 +1,89 @@
+# Publica keycae-mcp en npm con "trusted publishing" (OIDC): GitHub le prueba a
+# npm que el pedido sale de este workflow y npm da un permiso que dura minutos.
+# No hay ningún token de npm guardado en el repositorio.
+#
+# Requisitos (https://docs.npmjs.com/trusted-publishers/):
+# - En npmjs.com → keycae-mcp → Settings → Trusted publishing → GitHub Actions:
+#   usuario AMKRS3, repositorio keycae-packages, workflow publish-keycae-mcp.yml,
+#   sin environment, y "npm publish" permitido.
+# - npm CLI 11.5.1 o más y Node 22.14.0 o más.
+# - repository.url de keycae-mcp/package.json igual a este repositorio.
+#
+# Sólo se dispara a mano (Actions → Publicar keycae-mcp → Run workflow) y hay
+# que escribir la versión: si no coincide con package.json, o si esa versión ya
+# está en npm, no publica nada.
+
+name: Publicar keycae-mcp
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Versión a publicar (tiene que ser la de keycae-mcp/package.json, ej. 1.5.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: publish-keycae-mcp
+  cancel-in-progress: false
+
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: keycae-mcp
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+
+      - name: npm con soporte de trusted publishing (11.5.1 o más)
+        run: npm install -g npm@^11.5.1 && npm --version
+
+      - name: La versión pedida es la de package.json
+        env:
+          PEDIDA: ${{ inputs.version }}
+        run: |
+          ACTUAL=$(node -p "require('./package.json').version")
+          if [ "$PEDIDA" != "$ACTUAL" ]; then
+            echo "::error::Pediste $PEDIDA pero package.json dice $ACTUAL. No se publica nada."
+            exit 1
+          fi
+
+      - name: Frenar si esa versión ya está en npm
+        env:
+          PEDIDA: ${{ inputs.version }}
+        run: |
+          if npm view "keycae-mcp@$PEDIDA" version >/dev/null 2>&1; then
+            echo "::error::keycae-mcp@$PEDIDA ya está publicada en npm. Una versión publicada no se puede reemplazar."
+            exit 1
+          fi
+
+      - name: Instalar y compilar
+        run: npm ci && npm run build
+
+      - name: El paquete lleva el ejecutable compilado
+        run: |
+          npm pack --dry-run --json > /tmp/pack.json
+          node -e "const f=require('/tmp/pack.json')[0].files.map(x=>x.path); if(!f.includes('dist/index.js')||!f.includes('dist/definiciones.js')){console.error('Falta dist/ en el paquete'); process.exit(1)} console.log(f.length+' archivos')"
+
+      - name: Publicar
+        run: npm publish --access public
+
+      - name: Comprobar en npm
+        env:
+          PEDIDA: ${{ inputs.version }}
+        run: |
+          for i in 1 2 3 4 5 6; do
+            if [ "$(npm view keycae-mcp@$PEDIDA version 2>/dev/null)" = "$PEDIDA" ]; then echo "Publicada keycae-mcp@$PEDIDA"; exit 0; fi
+            sleep 10
+          done
+          echo "::warning::npm todavía no muestra $PEDIDA; puede tardar unos minutos."
