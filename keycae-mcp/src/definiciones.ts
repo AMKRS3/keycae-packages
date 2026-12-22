@@ -16,8 +16,8 @@
  */
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { randomUUID } from "node:crypto";
 import { z, type ZodRawShape } from "zod";
+import { ClavesPendientes } from "./claves-pendientes.js";
 
 // ── Config ──────────────────────────────────────────────────────────
 // Se leen en cada llamada, no al importar: este módulo es una biblioteca y no
@@ -31,7 +31,8 @@ export function baseUrl(): string {
 }
 
 // ── HTTP Client ─────────────────────────────────────────────────────
-async function api(method: string, path: string, body?: unknown, idempotencyKey?: string): Promise<any> {
+/** Respuesta cruda: emit_invoice necesita el status (202 = en cola) y los headers. */
+async function pedir(method: string, path: string, body?: unknown, idempotencyKey?: string): Promise<{ status: number; data: any; headers: Headers }> {
   const url = `${baseUrl()}${path}`;
   const headers: Record<string, string> = {
     "Authorization": `Bearer ${apiKey()}`,
@@ -49,20 +50,34 @@ async function api(method: string, path: string, body?: unknown, idempotencyKey?
     signal: AbortSignal.timeout(30000)
   });
 
-  const data = await res.json();
+  const data = await res.json().catch(() => ({}));
+  return { status: res.status, data, headers: res.headers };
+}
 
-  if (!res.ok) {
-    const hint = data?.error?.ai_action_hint || "";
-    throw new Error(`API Error (${res.status}): ${data?.error?.message || JSON.stringify(data)}${hint ? ` [hint: ${hint}]` : ""}`);
-  }
+function errorDeApi(status: number, data: any): Error {
+  const hint = data?.error?.ai_action_hint || "";
+  return new Error(`API Error (${status}): ${data?.error?.message || JSON.stringify(data)}${hint ? ` [hint: ${hint}]` : ""}`);
+}
 
+async function api(method: string, path: string, body?: unknown, idempotencyKey?: string): Promise<any> {
+  const { status, data } = await pedir(method, path, body, idempotencyKey);
+  if (status >= 400) throw errorDeApi(status, data);
   return data;
 }
+
+/** Sin la clave del agente, repetir un pedido sin resultado reusa la clave anterior. */
+const clavesPendientes = new ClavesPendientes();
+
+/** Qué hacer cuando no se sabe si ARCA autorizó. */
+const COMO_SEGUIR_SIN_CONFIRMAR =
+  "Do NOT treat it as issued and do NOT change the data. Call emit_invoice again with exactly the same data (and the same idempotency_key, if you sent one): it returns the original invoice instead of issuing another. If this process was restarted in between, first check list_invoices for it.";
 
 export interface DefinicionTool {
   name: string;
   description: string;
   schema: Record<string, any>;
+  /** Pistas MCP (readOnlyHint, destructiveHint…): el cliente las usa para pedir confirmación. */
+  annotations?: Record<string, any>;
   handler: (...args: any[]) => any;
 }
 
@@ -84,9 +99,10 @@ const server = {
     name: string,
     description: string,
     schema: S,
-    handler: (args: z.infer<z.ZodObject<S>>, extra?: any) => any
+    handler: (args: z.infer<z.ZodObject<S>>, extra?: any) => any,
+    annotations?: Record<string, any>
   ) {
-    TOOLS.push({ name, description, schema, handler });
+    TOOLS.push({ name, description, schema, handler, annotations });
   },
   resource(name: string, uri: string, handler: any) {
     RECURSOS.push({ name, uri, handler });
@@ -100,7 +116,7 @@ const server = {
 // 1. EMIT INVOICE ────────────────────────────────────────────────────
 server.tool(
   "emit_invoice",
-  "Emit an Argentine electronic invoice (factura electrónica) via ARCA/AFIP. Returns CAE, PDF URL, and QR code. Supports 24 invoice types including FCE MiPyMEs, tributos, foreign currency.",
+  "Emit an Argentine electronic invoice (factura electrónica) via ARCA/AFIP. Returns CAE, PDF URL, and QR code. Supports 24 invoice types including FCE MiPyMEs, tributos, foreign currency. An issued invoice cannot be deleted, only cancelled with a credit note. If ARCA is unavailable the invoice is queued and returned WITHOUT a CAE (success: false, en_cola: true): it is not issued yet.",
   {
     cuit_emisor: z.string().describe("CUIT of the invoice issuer (11 digits)"),
     punto_de_venta: z.number().describe("Point of sale number (punto de venta)"),
@@ -164,14 +180,55 @@ server.tool(
     email: z.string().email().optional().describe("Recipient of the authorized PDF. Requires enviar_email:true."),
     enviar_email: z.boolean().optional().describe("Send the PDF by email after ARCA authorizes the invoice."),
     email_respuesta: z.string().email().optional().describe("Reply-To for this invoice. Does not change the recipient."),
-    idempotency_key: z.string().optional().describe("Stable key identifying THIS invoice, so a retry returns the original one instead of emitting a duplicate at ARCA. Derive it from the operation being invoiced (e.g. 'order_10482_v1'), not at random. Required in production: if omitted a random UUID is sent, which keeps the call working but gives no protection against a retry.")
+    idempotency_key: z.string().optional().describe("Stable key identifying THIS invoice, so a retry returns the original one instead of emitting a duplicate at ARCA. Derive it from the operation being invoiced (e.g. 'order_10482_v1'), not at random. Optional: if omitted, this server keeps one key per identical request until it has a final result, so repeating exactly the same call after a timeout or a queued answer does not duplicate. Once the invoice is issued, an identical new call is a new sale.")
   },
   async (args) => {
-    // El servidor exige Idempotency-Key en producción. Se manda siempre: la
-    // clave provista por el agente si la hay, y si no un UUID, para que la
-    // emisión no falle con 400 por un header ausente.
+    // El servidor exige Idempotency-Key en producción. Se manda siempre: la del
+    // agente si la trajo, y si no una que se mantiene mientras el pedido no tenga
+    // resultado (ver claves-pendientes.ts), para que un reintento no duplique.
     const { idempotency_key, ...invoice } = args;
-    const result = await api("POST", "/v1/invoices", invoice, idempotency_key || randomUUID());
+    const clave = idempotency_key || clavesPendientes.para(apiKey(), invoice);
+    const anotar = (status: number | undefined, code?: string) => {
+      if (!idempotency_key) clavesPendientes.respondio(apiKey(), invoice, clave, status, code);
+    };
+
+    let res: { status: number; data: any; headers: Headers };
+    try {
+      res = await pedir("POST", "/v1/invoices", invoice, clave);
+    } catch (err: any) {
+      // Corte o timeout: ARCA pudo haber autorizado. La clave queda viva.
+      anotar(undefined);
+      throw new Error(`No answer from KeyCAE (${err?.name === "TimeoutError" ? "timeout" : err?.message || err}). It is unknown whether ARCA authorized the invoice. ${COMO_SEGUIR_SIN_CONFIRMAR}`);
+    }
+    const { status, data: result, headers } = res;
+    const code = result?.error?.code;
+    anotar(status, code);
+
+    if (status >= 400) {
+      if (code === "EMISION_SIN_CONFIRMAR" || code === "ARCA_SIN_CONFIRMAR" || code === "EMISION_EN_CURSO") {
+        throw new Error(`It is unknown whether ARCA authorized this invoice yet. No other invoice was issued. ${COMO_SEGUIR_SIN_CONFIRMAR}`);
+      }
+      throw errorDeApi(status, result);
+    }
+
+    if (status === 202) {
+      return {
+        content: [{
+          type: "text" as const,
+          text: JSON.stringify({
+            success: false,
+            en_cola: true,
+            queue_id: result.queue_id,
+            estado: result.estado,
+            activa_desde_estimado: result.activa_desde_estimado,
+            message: "NOT issued yet: there is no CAE. It is queued and will be authorized automatically. Do not tell the user it was issued. To check, call emit_invoice again with exactly the same data (same idempotency_key if you sent one): it does not duplicate the invoice."
+          }, null, 2)
+        }]
+      };
+    }
+
+    const cache = headers.get("x-cache-lookup") || "";
+    const repetida = cache.startsWith("HIT");
     const tipo = args.tipo_comprobante || 'C';
     return {
       content: [{
@@ -187,11 +244,15 @@ server.tool(
           url_qr: result.url_qr,
           email_envio: result.email_envio,
           vencimiento_cae: result.cae_vencimiento,
-          message: `✅ Factura ${tipo} emitida. CAE: ${result.cae}. PDF: ${result.url_pdf} (Añadir ?format=ticket para Ticket 80mm)`
+          ...(repetida ? { repetida: true } : {}),
+          message: repetida
+            ? `This is the invoice already issued for this same request (CAE ${result.cae}); no new invoice was emitted. If the data was corrected, send a new idempotency_key.`
+            : `✅ Factura ${tipo} emitida. CAE: ${result.cae}. PDF: ${result.url_pdf} (Añadir ?format=ticket para Ticket 80mm)`
         }, null, 2)
       }]
     };
-  }
+  },
+  { title: "Emitir factura electrónica en ARCA", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true }
 );
 
 // 2. GET INVOICE ─────────────────────────────────────────────────────
@@ -215,34 +276,55 @@ server.tool(
 // 3. LIST INVOICES ───────────────────────────────────────────────────
 server.tool(
   "list_invoices",
-  "List recent invoices for the authenticated tenant.",
+  "List invoices for the authenticated tenant, newest first, optionally filtered by date range, point of sale and type. If the result has exactly `limit` items there may be more: ask again with offset. The fiscal QR URL is omitted here; use get_invoice for it.",
   {
-    limit: z.number().optional().default(10).describe("Number of invoices to return"),
+    from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("Start date, YYYY-MM-DD (inclusive, Argentine calendar day)"),
+    to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("End date, YYYY-MM-DD (inclusive, Argentine calendar day)"),
+    punto_de_venta: z.number().int().positive().optional().describe("Only invoices from this point of sale (punto de venta)"),
+    tipo_comprobante: z.string().optional().describe("Only this invoice type, e.g. A, B, C, NCA, NCB, NCC"),
+    limit: z.number().optional().default(10).describe("Number of invoices to return (max 200)"),
     offset: z.number().optional().default(0).describe("Offset for pagination")
   },
   async (args) => {
     const params = new URLSearchParams({ limit: String(args.limit), offset: String(args.offset) });
+    if (args.from) params.set("from", args.from);
+    if (args.to) params.set("to", args.to);
+    if (args.punto_de_venta !== undefined) params.set("punto_de_venta", String(args.punto_de_venta));
+    if (args.tipo_comprobante) params.set("tipo", args.tipo_comprobante);
     const result = await api("GET", `/v1/invoices?${params}`);
+    // url_qr ocupa más que el resto de la factura, y los campos con _ son internos.
+    const facturas = (Array.isArray(result) ? result : []).map(({ url_qr, ...factura }: any) => ({
+      ...factura,
+      receptor: Object.fromEntries(Object.entries(factura.receptor ?? {}).filter(([k]) => !k.startsWith("_")))
+    }));
     return {
       content: [{
         type: "text" as const,
-        text: JSON.stringify(result, null, 2)
+        text: JSON.stringify(facturas, null, 2)
       }]
     };
-  }
+  },
+  { title: "Listar facturas", readOnlyHint: true, openWorldHint: false }
 );
 
 // 3b. SALES REPORT ───────────────────────────────────────────────────
 server.tool(
   "get_sales_report",
-  "Monthly sales report for the accountant: period totals aggregated by comprobante type (A/B/C, Credit/Debit Notes) and by VAT rate (neto gravado, IVA, exento, total), plus a per-comprobante detail. Credit Notes subtract and Debit Notes add.",
+  "Monthly sales report for the accountant (reporte de ventas para el contador): totals by invoice type and by IVA rate (neto gravado, IVA, exento, total). Credit notes subtract and debit notes add. Dates are Argentine calendar days. For the individual invoices use list_invoices.",
   {
-    from: z.string().describe("Start date, YYYY-MM-DD (inclusive)"),
-    to: z.string().describe("End date, YYYY-MM-DD (inclusive)")
+    from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("Start date, YYYY-MM-DD (inclusive). Omit to start from the first invoice."),
+    to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("End date, YYYY-MM-DD (inclusive). Omit to end today."),
+    cuit_emisor: z.string().optional().describe("Only invoices issued by this CUIT (11 digits). Partners use it to pick one client.")
   },
   async (args) => {
-    const params = new URLSearchParams({ from: args.from, to: args.to });
-    const result = await api("GET", `/v1/invoices/report?${params}`);
+    const params = new URLSearchParams();
+    if (args.from) params.set("from", args.from);
+    if (args.to) params.set("to", args.to);
+    if (args.cuit_emisor) params.set("cuit_emisor", args.cuit_emisor);
+    const qs = params.toString();
+    const result = await api("GET", `/v1/invoices/report${qs ? `?${qs}` : ""}`);
+    // Sin el detalle: un comercio puede tener miles de comprobantes en un mes.
+    if (result && typeof result === "object") delete result.comprobantes;
     return {
       content: [{
         type: "text" as const,
@@ -259,6 +341,8 @@ server.tool(
   {},
   async () => {
     const result = await api("GET", "/v1/credentials");
+    // Los PEM son largos y no sirven para listar.
+    for (const c of Array.isArray(result) ? result : []) { delete c.csr_pem; delete c.certificate_pem; }
     return {
       content: [{
         type: "text" as const,
@@ -286,7 +370,7 @@ server.tool(
           success: true,
           id: result.id,
           csr: result.csr,
-          message: "✅ Key pair and CSR generated. Submit the CSR to AFIP to obtain your digital certificate, then upload it with upload_certificate."
+          message: "✅ Key pair and CSR generated. Submit the CSR to AFIP to obtain your digital certificate, then upload the certificate in the KeyCAE dashboard (https://keycae.ar/dashboard)."
         }, null, 2)
       }]
     };
@@ -312,7 +396,7 @@ server.tool(
 // 7. REQUEST DELEGATION ──────────────────────────────────────────────
 server.tool(
   "request_delegation",
-  "Request ARCA/AFIP delegation for electronic invoicing. This authorizes KeyCAE (the representative) to emit invoices on your behalf. If Hermes auto-delegation is enabled, this is processed automatically.",
+  "Request ARCA/AFIP delegation for electronic invoicing. This authorizes KeyCAE (the representative) to emit invoices on your behalf. KeyCAE processes its side automatically. If a delegation already exists, returns its current status.",
   {
     cuit: z.string().describe("CUIT to delegate (11 digits)"),
     organization: z.string().describe("Organization name")
@@ -324,11 +408,11 @@ server.tool(
         type: "text" as const,
         text: JSON.stringify({
           success: true,
-          delegation_id: result.delegation_id,
+          delegation_id: result.id ?? result.delegation_id,
           status: result.status,
-          message: result.status === "pending_auto" 
-            ? "✅ Delegation request submitted. Hermes will process it automatically via ARCA."
-            : "✅ Delegation request submitted. Awaiting manual acceptance in ARCA."
+          estado: result.estado,
+          already_existed: result.idempotent === true,
+          message: result.mensaje
         }, null, 2)
       }]
     };
@@ -417,14 +501,14 @@ server.tool(
     let recommendation = '';
     
     if (condition.toLowerCase().includes('monotributo')) {
-      compatibleTypes = ['C', 'M'];
-      recommendation = 'Como Monotributista, podés emitir Factura C (exenta) o Factura M (monotributo). NO podés emitir Factura A o B.';
-    } else if (condition.toLowerCase().includes('responsable inscripto') || condition.toLowerCase().includes('ri')) {
+      compatibleTypes = ['C'];
+      recommendation = 'Como Monotributista, podés emitir Factura C. NO podés emitir Factura A, B ni M.';
+    } else if (condition.toLowerCase().includes('responsable inscripto')) {
       compatibleTypes = ['A', 'B'];
-      recommendation = 'Como Responsable Inscripto, podés emitir Factura A (IVA discriminado) o Factura B (consumidor final).';
+      recommendation = 'Como Responsable Inscripto, podés emitir Factura A (a Responsables Inscriptos y Monotributistas) o Factura B (a consumidores finales y exentos). Si ARCA te habilitó sólo Factura M, usá M en lugar de A.';
     } else if (condition.toLowerCase().includes('exento')) {
       compatibleTypes = ['C'];
-      recommendation = 'Como Exento, solo podés emitir Factura C (exenta).';
+      recommendation = 'Como Exento, sólo podés emitir Factura C.';
     } else {
       compatibleTypes = ['C'];
       recommendation = 'No se pudo determinar la condición impositiva. Se recomienda Factura C por defecto.';
@@ -505,8 +589,8 @@ server.resource(
 ## Invoice Types
 - **Factura A**: IVA discriminado (Responsable Inscripto → Responsable Inscripto)
 - **Factura B**: IVA incluido (Responsable Inscripto → Consumidor Final)
-- **Factura C**: Exento (no genera IVA)
-- **Factura M**: Monotributo
+- **Factura C**: emitida por Monotributistas y Exentos (sin IVA discriminado)
+- **Factura M**: Responsable Inscripto con IVA discriminado sujeto a retención (cuando ARCA no habilita la A)
 - **Factura E**: Exportación
 - **Notas de Crédito**: NCA, NCB, NCC, NCE, NCM
 - **Notas de Débito**: NDA, NDB, NDC, NDE, NDM
@@ -576,7 +660,11 @@ export function crearServidor(
 
   const server = new McpServer(info);
   for (const t of TOOLS) {
-    server.tool(alias[t.name] ?? t.name, t.description, t.schema, t.handler);
+    if (t.annotations) {
+      server.tool(alias[t.name] ?? t.name, t.description, t.schema, t.annotations, t.handler);
+    } else {
+      server.tool(alias[t.name] ?? t.name, t.description, t.schema, t.handler);
+    }
   }
   for (const r of RECURSOS) {
     server.resource(r.name, r.uri, r.handler);
