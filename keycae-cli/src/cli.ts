@@ -1,12 +1,33 @@
 import { Command } from 'commander';
-import inquirer from 'inquirer';
 import fetch from 'node-fetch';
 import { randomUUID } from 'node:crypto';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
+import {
+  CLAVE_DE_PRUEBA,
+  CUIT_DE_PRUEBA,
+  esClaveDePrueba,
+  esClaveValida,
+  esCuitValido,
+  formatearNumero,
+  leerComprobantesAsociados,
+  leerMonto,
+  leerPuntoDeVenta,
+  limpiarDocumento,
+} from './datos';
+
+const { version } = require('../package.json') as { version: string };
 
 const program = new Command();
-const CONFIG_FILE = path.join(process.env.HOME || '.', '.keycae-cli-config.json');
+const CONFIG_FILE = path.join(os.homedir(), '.keycae-cli-config.json');
+
+// inquirer 9 es un módulo ES: con require() la CLI entera falla en Node 18 y en
+// los Node 20 y 22 que todavía no lo permiten. Con import() anda en todos.
+async function preguntar(preguntas: any[]): Promise<any> {
+  const { default: inquirer } = await import('inquirer');
+  return inquirer.prompt(preguntas);
+}
 
 interface CliConfig {
   apiKey: string;
@@ -26,13 +47,16 @@ function loadConfig(): CliConfig {
 }
 
 function saveConfig(config: CliConfig) {
-  fs.writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 2), 'utf-8');
+  // La API Key permite emitir: sólo la lee el usuario dueño del archivo. `mode`
+  // vale al crearlo; chmod corrige el que dejó una versión anterior.
+  fs.writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 2), { encoding: 'utf-8', mode: 0o600 });
+  fs.chmodSync(CONFIG_FILE, 0o600);
 }
 
 async function apiRequest(method: string, path: string, body?: any, idempotencyKey?: string): Promise<any> {
   const config = loadConfig();
   if (!config.apiKey) {
-    console.error('❌ API Key no configurada. Ejecutá primero `keycae init`.');
+    console.error('❌ API Key no configurada. Ejecutá primero `npx keycae-cli init`.');
     process.exit(1);
   }
 
@@ -69,30 +93,48 @@ async function apiRequest(method: string, path: string, body?: any, idempotencyK
 program
   .name('keycae')
   .description('KeyCAE.ar — CLI para facturación electrónica ARCA (ex AFIP)')
-  .version('1.1.0');
+  .version(version);
 
 // ── INIT ────────────────────────────────────────────────────────────
 program
-  .command('init')
+  .command('init [apiKey]')
   .description('Configurar la conexión con KeyCAE.ar')
-  .action(async () => {
+  .option('--url <url>', 'Base URL de la API')
+  .action(async (apiKeyArg: string | undefined, options: { url?: string }) => {
     const config = loadConfig();
-    const answers = await inquirer.prompt([
-      {
-        type: 'input',
-        name: 'apiKey',
-        message: 'API Key de KeyCAE.ar:',
-        default: config.apiKey || 'sk_test_...',
-      },
-      {
-        type: 'input',
-        name: 'baseUrl',
-        message: 'Base URL de la API:',
-        default: config.baseUrl || 'https://keycae.ar',
-      },
-    ]);
-    saveConfig(answers);
+    let apiKey = apiKeyArg;
+    let baseUrl = options.url || config.baseUrl || 'https://keycae.ar';
+
+    if (!apiKey) {
+      const answers = await preguntar([
+        {
+          type: 'input',
+          name: 'apiKey',
+          message: 'API Key de KeyCAE.ar:',
+          default: esClaveValida(config.apiKey) ? config.apiKey : CLAVE_DE_PRUEBA,
+        },
+        {
+          type: 'input',
+          name: 'baseUrl',
+          message: 'Base URL de la API:',
+          default: baseUrl,
+        },
+      ]);
+      apiKey = answers.apiKey as string;
+      baseUrl = answers.baseUrl;
+    }
+
+    apiKey = apiKey.trim();
+    if (!esClaveValida(apiKey)) {
+      console.error(`❌ Esa API Key no es válida: empieza con sk_live_ o sk_test_. Para probar sin cuenta: ${CLAVE_DE_PRUEBA}`);
+      process.exitCode = 1;
+      return;
+    }
+    saveConfig({ apiKey, baseUrl: baseUrl.trim().replace(/\/+$/, '') });
     console.log('\n✅ Configuración guardada en ~/.keycae-cli-config.json');
+    console.log(esClaveDePrueba(apiKey)
+      ? '🧪 Modo prueba: las facturas se simulan, no llegan a ARCA.'
+      : '⚠️  Modo producción: las facturas que emitas son reales.');
   });
 
 // ── TAXPAYERS ───────────────────────────────────────────────────────
@@ -123,16 +165,76 @@ program
   });
 
 // ── INVOICE EMIT ────────────────────────────────────────────────────
+/** Puntos de venta activos del CUIT. Si no se pueden consultar, se pregunta igual. */
+async function puntosDeVentaActivos(): Promise<number[]> {
+  try {
+    const data = await apiRequest('GET', '/v1/pos');
+    return (data as any[]).filter((p) => p.status === 'activo').map((p) => Number(p.number));
+  } catch {
+    return [];
+  }
+}
+
 program
   .command('invoice-emit')
-  .description('Emitir factura electrónica')
+  .description('Emitir factura electrónica (muestra un resumen y pide confirmación)')
+  .option('--pos <numero>', 'Punto de venta (si no se indica, lo pregunta)')
   .option('--cbtes <comprobantes>', 'Comprobantes asociados (formato: TIPO-POS-NUMERO, separados por comas, ej: C-1-421)')
   .option('--email <correo>', 'Enviar automáticamente el PDF a este correo')
   .option('--reply-to <correo>', 'Correo que recibirá la respuesta del destinatario')
   .action(async (options) => {
-    const answers = await inquirer.prompt([
-      { type: 'input', name: 'cuitEmisor', message: 'CUIT Emisor:', default: '20254459306' },
-      { type: 'input', name: 'cuitReceptor', message: 'DNI/CUIT Receptor:', default: '35123456' },
+    const config = loadConfig();
+    if (!config.apiKey) {
+      console.error('❌ API Key no configurada. Ejecutá primero `npx keycae-cli init`.');
+      process.exitCode = 1;
+      return;
+    }
+
+    let puntoDeVenta: number | undefined;
+    if (options.pos !== undefined) {
+      puntoDeVenta = leerPuntoDeVenta(options.pos);
+      if (!puntoDeVenta) {
+        console.error('❌ --pos tiene que ser un número del 1 al 9998.');
+        process.exitCode = 1;
+        return;
+      }
+    }
+
+    // Los datos de ejemplo se proponen sólo con la clave de prueba: con una de
+    // producción, un Enter de más emitiría una factura real con datos inventados.
+    const enPrueba = esClaveDePrueba(config.apiKey);
+    const ejemplo = (valor: string) => (enPrueba ? { default: valor } : {});
+
+    if (!puntoDeVenta) {
+      const activos = await puntosDeVentaActivos();
+      if (activos.length) console.log(`📍 Puntos de venta activos: ${activos.join(', ')}`);
+      const respuesta = await preguntar([
+        {
+          type: 'input',
+          name: 'pos',
+          message: 'Punto de venta:',
+          ...(activos.length === 1 ? { default: String(activos[0]) } : {}),
+          validate: (val: string) => leerPuntoDeVenta(val) ? true : 'Tiene que ser un número del 1 al 9998.',
+        },
+      ]);
+      puntoDeVenta = leerPuntoDeVenta(respuesta.pos)!;
+    }
+
+    const answers = await preguntar([
+      {
+        type: 'input',
+        name: 'cuitEmisor',
+        message: 'CUIT Emisor (el de tu cuenta):',
+        ...ejemplo(CUIT_DE_PRUEBA),
+        validate: (val: string) => esCuitValido(limpiarDocumento(val)) ? true : 'Ese CUIT no es válido: revisá los 11 dígitos.',
+      },
+      {
+        type: 'input',
+        name: 'cuitReceptor',
+        message: 'DNI/CUIT Receptor:',
+        ...ejemplo('35123456'),
+        validate: (val: string) => limpiarDocumento(val) ? true : 'Ingresá el DNI o CUIT de quien recibe la factura.',
+      },
       {
         type: 'list',
         name: 'tipo',
@@ -155,48 +257,79 @@ program
           { name: 'NDM — Nota de Débito M', value: 'NDM' },
         ],
       },
-      { type: 'input', name: 'precio', message: 'Monto:', default: '150000' },
-      { type: 'input', name: 'descripcion', message: 'Descripción:', default: 'Servicios profesionales' },
+      {
+        type: 'input',
+        name: 'precio',
+        message: 'Monto en pesos (sin separador de miles):',
+        ...ejemplo('150000'),
+        validate: (val: string) => leerMonto(val) ? true : 'Escribí el monto sin separador de miles, por ejemplo 150000 o 1500,50.',
+      },
+      {
+        type: 'input',
+        name: 'descripcion',
+        message: 'Descripción:',
+        ...ejemplo('Servicios profesionales'),
+        validate: (val: string) => val.trim() ? true : 'Ingresá una descripción.',
+      },
     ]);
+    const cuitEmisor = limpiarDocumento(answers.cuitEmisor);
+    const docReceptor = limpiarDocumento(answers.cuitReceptor);
+    const monto = leerMonto(answers.precio)!;
 
     const isNote = ['NCA', 'NCB', 'NCC', 'NCE', 'NCM', 'NDA', 'NDB', 'NDC', 'NDE', 'NDM'].includes(answers.tipo);
     let cbtesFlag = options.cbtes;
 
     if (isNote && !cbtesFlag) {
-      const answersNote = await inquirer.prompt([
+      const answersNote = await preguntar([
         {
           type: 'input',
           name: 'cbtesInput',
           message: 'Comprobantes asociados (requerido para NC/ND, formato: TIPO-POS-NUMERO, ej: C-1-1234):',
-          validate: (val) => val.trim().length > 0 ? true : 'Debe ingresar al menos un comprobante asociado.',
+          validate: (val: string) => leerComprobantesAsociados(val) ? true : 'Usá el formato TIPO-POS-NUMERO, por ejemplo C-1-1234.',
         }
       ]);
       cbtesFlag = answersNote.cbtesInput;
     }
 
-    let cbtes_asociados: any[] | undefined = undefined;
-    if (cbtesFlag) {
-      cbtes_asociados = cbtesFlag.split(',').map((item: string) => {
-        const parts = item.trim().split('-');
-        return {
-          tipo: parts[0],
-          punto_de_venta: parseInt(parts[1], 10) || 1,
-          numero: parseInt(parts[2], 10) || 0
-        };
-      });
+    const cbtes_asociados = cbtesFlag ? leerComprobantesAsociados(cbtesFlag) : undefined;
+    if (cbtesFlag && !cbtes_asociados) {
+      console.error('❌ --cbtes tiene que tener el formato TIPO-POS-NUMERO, por ejemplo C-1-421. No se emitió nada.');
+      process.exitCode = 1;
+      return;
+    }
+
+    console.log('\n📋 --- Revisá antes de emitir ---');
+    console.log(`📄 Comprobante: ${answers.tipo}, punto de venta ${puntoDeVenta}`);
+    console.log(`🏢 Emisor: ${cuitEmisor}`);
+    console.log(`👤 Receptor: ${docReceptor}`);
+    console.log(`💰 Monto: ${monto.toFixed(2).replace('.', ',')} pesos`);
+    console.log(`📝 Descripción: ${answers.descripcion}`);
+    if (cbtes_asociados) {
+      console.log(`🔗 Asociados: ${cbtes_asociados.map((c) => formatearNumero(c.tipo, c.punto_de_venta, c.numero)).join(', ')}`);
+    }
+    if (options.email) console.log(`✉️  El PDF se envía a: ${options.email}`);
+    console.log(enPrueba
+      ? '🧪 Es una prueba: se simula y no llega a ARCA.'
+      : '⚠️  Es un comprobante real de ARCA: no se borra, sólo se anula con una nota de crédito.');
+    const { confirmar } = await preguntar([
+      { type: 'confirm', name: 'confirmar', message: '¿Emitir?', default: false },
+    ]);
+    if (!confirmar) {
+      console.log('No se emitió nada.');
+      return;
     }
 
     console.log('🚀 Emitiendo factura...');
     try {
       const data = await apiRequest('POST', '/v1/invoices', {
-        cuit_emisor: answers.cuitEmisor,
-        punto_de_venta: 1,
+        cuit_emisor: cuitEmisor,
+        punto_de_venta: puntoDeVenta,
         tipo_comprobante: answers.tipo,
         receptor: { 
-          tipo_doc: answers.cuitReceptor.length === 11 ? 'CUIT' : 'DNI', 
-          nro_doc: answers.cuitReceptor 
+          tipo_doc: docReceptor.length === 11 ? 'CUIT' : 'DNI', 
+          nro_doc: docReceptor 
         },
-        conceptos: [{ descripcion: answers.descripcion, precio: parseFloat(answers.precio) }],
+        conceptos: [{ descripcion: answers.descripcion, precio: monto }],
         ...(cbtes_asociados ? { cbtes_asociados } : {}),
         ...(options.email ? {
           email: options.email,
@@ -205,8 +338,15 @@ program
         } : {})
       }, randomUUID()); // Obligatorio en producción: sin este header la emisión falla con 400
 
+      // 202: ARCA no respondió y KeyCAE la dejó en cola. Todavía no hay número ni CAE.
+      if (!data.cae) {
+        console.log('\n⏳ La factura quedó en cola: KeyCAE la autoriza sola cuando ARCA responda.');
+        console.log('   No la emitas de nuevo: saldría dos veces. Mirala después con `npx keycae-cli invoices`.\n');
+        return;
+      }
+
       console.log('\n✅ --- COMPROBANTE AUTORIZADO ---');
-      console.log(`📄 Nro: ${answers.tipo}-0001-${data.numero_factura.toString().padStart(8, '0')}`);
+      console.log(`📄 Nro: ${formatearNumero(answers.tipo, puntoDeVenta, data.numero_factura)}`);
       console.log(`🔐 CAE: ${data.cae}`);
       console.log(`📅 Vencimiento: ${data.cae_vencimiento}`);
       console.log(`🔗 PDF: ${data.url_pdf}`);
@@ -286,7 +426,7 @@ credsCmd
   .command('create')
   .description('Generar nuevo par de claves RSA + CSR')
   .action(async () => {
-    const answers = await inquirer.prompt([
+    const answers = await preguntar([
       { type: 'input', name: 'cuit', message: 'CUIT (11 dígitos):' },
       { type: 'input', name: 'organization', message: 'Organización:' },
     ]);
@@ -324,7 +464,7 @@ program
   .command('delegation-request')
   .description('Solicitar delegación ARCA para facturación electrónica')
   .action(async () => {
-    const answers = await inquirer.prompt([
+    const answers = await preguntar([
       { type: 'input', name: 'cuit', message: 'CUIT (11 dígitos):' },
       { type: 'input', name: 'organization', message: 'Organización:' },
     ]);
