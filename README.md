@@ -110,9 +110,8 @@ console.log(`CAE: ${invoice.cae} | PDF: ${invoice.url_pdf}`);
 ### Opción 3: CLI
 
 ```bash
-npm install -g keycae-cli
-keycae init
-keycae invoice-emit
+npx keycae-cli init          # pide la API Key; Enter usa la pública de prueba
+npx keycae-cli invoice-emit  # muestra un resumen y pide confirmación
 ```
 
 ---
